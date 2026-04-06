@@ -108,6 +108,7 @@ function VoiceButton({ onResult }) {
   const [listening, setListening] = useState(false);
   const [transcript, setTranscript] = useState("");
   const recogRef = useRef(null);
+  const finalRef = useRef("");
 
   const start = () => {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -115,21 +116,42 @@ function VoiceButton({ onResult }) {
     const r = new SR();
     r.lang = "en-IN";
     r.interimResults = true;
+    r.continuous = false;
+    finalRef.current = "";
+
     r.onresult = e => {
-      const t = Array.from(e.results).map(x => x[0].transcript).join("");
-      setTranscript(t);
+      let interim = "";
+      let final = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript;
+        if (e.results[i].isFinal) final += t;
+        else interim += t;
+      }
+      if (final) finalRef.current += final;
+      setTranscript(finalRef.current || interim);
     };
-    r.onend = () => setListening(false);
+
+    r.onend = () => {
+      setListening(false);
+      const result = finalRef.current.trim();
+      if (result) {
+        onResult(result);
+        setTranscript("");
+      }
+    };
+
+    r.onerror = e => {
+      console.error("Speech error:", e.error);
+      setListening(false);
+    };
+
     recogRef.current = r;
     r.start();
     setListening(true);
   };
 
-  const stop = async () => {
+  const stop = () => {
     recogRef.current?.stop();
-    setListening(false);
-    if (transcript) onResult(transcript);
-    setTranscript("");
   };
 
   return (
@@ -233,19 +255,33 @@ export default function App() {
   const [prefill, setPrefill] = useState(null);
   const [teachModal, setTeachModal] = useState(null); // { keyword, parsed }
 
+  // Build summary directly from expenses — no dependency on Summary sheet formulas
+  const buildSummary = useCallback((exps) => {
+    const curYear = new Date().getFullYear();
+    const map = {};
+    CATEGORIES.forEach(c => map[c] = 0);
+    exps.forEach(e => {
+      const yr = new Date(e.Date).getFullYear();
+      if (yr === curYear && map[e.Category] !== undefined) {
+        map[e.Category] += Number(e.Amount) || 0;
+      }
+    });
+    return CATEGORIES.map(c => ({ Category: c, Total: map[c] }));
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [expRes, sumRes] = await Promise.all([
-        api.get("getExpenses"),
-        api.get("getSummary"),
-      ]);
-      if (expRes.ok) setExpenses(expRes.data.reverse());
-      if (sumRes.ok) setSummary(sumRes.data);
+      const expRes = await api.get("getExpenses");
+      if (expRes.ok) {
+        const exps = expRes.data.reverse();
+        setExpenses(exps);
+        setSummary(buildSummary(exps));
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [buildSummary]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -344,14 +380,13 @@ export default function App() {
               <strong>₹{monthTotal.toLocaleString("en-IN")}</strong>
             </div>
             <VoiceButton onResult={handleVoice} />
-            {parseStatus && <p className="parse-status">{parseStatus}</p>}
             <h3>Category Summary — tap to see details</h3>
             <div className="summary-grid">
               {summary.map(row => (
                 <div key={row.Category} className="summary-row tappable" onClick={() => openCategory(row.Category)}>
                   <span>{row.Category}</span>
                   <div style={{display:"flex", alignItems:"center", gap:"8px"}}>
-                    <span>₹{(Number(row.Total?.replace(/,/g,"")) || 0).toLocaleString("en-IN")}</span>
+                    <span>₹{row.Total.toLocaleString("en-IN")}</span>
                     <span className="chevron">›</span>
                   </div>
                 </div>
@@ -365,7 +400,6 @@ export default function App() {
           <>
             <h2>{editingExpense ? "Edit Expense" : "Add Expense"}</h2>
             <VoiceButton onResult={handleVoice} />
-            {parseStatus && <p className="parse-status">{parseStatus}</p>}
             <ExpenseForm
               initial={editingExpense || prefill || {}}
               onSave={handleSave}
@@ -450,3 +484,4 @@ export default function App() {
     </div>
   );
 }
+
